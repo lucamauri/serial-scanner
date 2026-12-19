@@ -44,10 +44,22 @@ button.danger{color:var(--bad)}
 #flash.good{background:rgba(46,204,113,.55);opacity:1}
 #flash.dup{background:rgba(231,76,60,.6);opacity:1}
 #status{min-height:1.4em;margin:6px 2px;color:var(--mute);font-size:14px}
+/* ---------- Auto category switch: whole row is tappable (44px+ target) ---------- */
+#autoRow{display:flex;align-items:center;gap:10px;min-height:44px;margin:0 2px 4px}
+#autoRow input{width:22px;height:22px;margin:0}
+#autoHint{color:var(--mute)}
 </style>
 <h2 style="margin:4px 2px 8px">Serial Scanner</h2>
 
 <div class="row" id="cats" role="group" aria-label="Device category"></div>
+
+<!-- "Auto category" switch. The "switch" attribute makes Safari (17.4+)
+     draw a native iOS-style toggle; other browsers ignore it and show a
+     normal checkbox, which works the same way. -->
+<label id="autoRow">
+  <input type="checkbox" id="autoCat" switch>
+  <span>Auto category <small id="autoHint"></small></span>
+</label>
 
 <div id="cam">
   <video id="video" playsinline muted></video>
@@ -146,6 +158,28 @@ const CATEGORIES = [
   { id: 'other',   label: 'Other',   re: LOOSE_REGEX },
 ];
 
+// Automatic category detection: serial prefix -> category id.
+// Built from the real inventory list, where each of these prefixes
+// belongs to only one kind of device.
+// Every key is 3 characters and is looked up on the first 3 characters of
+// the serial. That length matters for the "1H" family: "1H" alone appears
+// on BOTH monitors and laptops, and only the third character tells them
+// apart (1H3 = monitor, 1H8 = laptop).
+// Prefixes that are accepted by HP_REGEX but missing here (e.g. CZC, MXL)
+// fall back to the category selected with the chips.
+const PREFIX_CATEGORY = {
+  '5CG': 'laptop',
+  '5CD': 'laptop',
+  '1H8': 'laptop',
+  'CNC': 'monitor',
+  '1H3': 'monitor',
+  '8CN': 'pos',
+  '8CC': 'pos',
+};
+const PREFIX_LEN = 3;
+// HP_REGEX compiled once: in auto mode it is the only acceptance test.
+const HP_RE = new RegExp(HP_REGEX);
+
 // Barcode types found on IT labels. Restricting the list makes decoding
 // faster and avoids false hits on random patterns.
 const FORMATS = [ZXing.BarcodeFormat.CODE_128, ZXing.BarcodeFormat.CODE_39,
@@ -160,6 +194,7 @@ const FRAME = { x: 0.08, y: 0.35, w: 0.84, h: 0.30 };
 let items = [];                 // [{sn, cat, ts}]   newest LAST in the array
 let patterns = {};              // {categoryId: regexString}
 let activeCat = 'laptop';       // currently selected category
+let autoCat = true;             // "Auto category" switch (ON by default)
 
 const KEY = 'serialscanner.v1';
 
@@ -186,6 +221,9 @@ function load() {               // localStorage may be missing/blocked: always t
     const d = JSON.parse(localStorage.getItem(KEY) || '{}');
     items = Array.isArray(d.items) ? d.items : [];
     activeCat = d.activeCat || activeCat;
+    // Only an explicit saved "false" turns it off: data saved before the
+    // switch existed has no autoCat field, so it starts ON (the default).
+    autoCat = d.autoCat !== false;
     const saved = d.patterns || {};
     const savedDefaults = d.defaults;          // undefined for old saved data
     if (savedDefaults) {
@@ -202,7 +240,7 @@ function load() {               // localStorage may be missing/blocked: always t
 function save() {
   try {
     localStorage.setItem(KEY, JSON.stringify({
-      items, patterns, activeCat,
+      items, patterns, activeCat, autoCat,
       defaults: currentDefaults(),   // see the comment above load()
     }));
   } catch (e) {}
@@ -217,6 +255,17 @@ function activeRegex() {
   try { return new RegExp(patterns[activeCat]); } catch (e) { return null; }
 }
 const has = sn => items.some(i => i.sn === sn);
+// Category id -> button label, e.g. 'pos' -> 'POS' (for status messages).
+const catLabel = id => (CATEGORIES.find(c => c.id === id) || {}).label || id;
+
+// Category to file a serial under.
+// Auto ON : look the prefix up in PREFIX_CATEGORY; if it is not there,
+//           use the chip selected by the user.
+// Auto OFF: always the selected chip (the original behaviour).
+function categoryFor(sn) {
+  if (autoCat) return PREFIX_CATEGORY[sn.slice(0, PREFIX_LEN)] || activeCat;
+  return activeCat;
+}
 function stamp() {              // "2026-12-19 17:30:05" in LOCAL time (good for Excel)
   const d = new Date(), p = n => String(n).padStart(2, '0');
   return `${d.getFullYear()}-${p(d.getMonth()+1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
@@ -251,8 +300,19 @@ let lastSeen = { text: '', at: 0 };     // debounce: same code in view for secon
 // Returns 'added' | 'dup' | 'ignored'
 function offer(raw, source) {
   const sn = String(raw).trim().toUpperCase();
-  const re = activeRegex();
-  if (!re) { setStatus('The pattern for this category is not a valid regular expression.'); return 'ignored'; }
+
+  // Which test decides "is this a serial?" depends on the switch:
+  //  - Auto ON : HP_REGEX, whatever chip is selected. The category is then
+  //              derived from the prefix, so the per-category patterns in
+  //              the "Patterns" section are not used.
+  //  - Auto OFF: the selected category's own (editable) pattern.
+  let re;
+  if (autoCat) {
+    re = HP_RE;
+  } else {
+    re = activeRegex();
+    if (!re) { setStatus('The pattern for this category is not a valid regular expression.'); return 'ignored'; }
+  }
   if (!re.test(sn)) return 'ignored';                       // not a serial: stay silent
 
   const now = Date.now();
@@ -263,9 +323,11 @@ function offer(raw, source) {
     if (!repeated) { beep(220, 350); flash('dup'); setStatus('DUPLICATE: ' + sn); }
     return 'dup';
   }
-  items.push({ sn, cat: activeCat, ts: stamp() });
+  const cat = categoryFor(sn);
+  items.push({ sn, cat, ts: stamp() });
   save(); render(sn);
-  beep(1100, 90); flash('good'); setStatus('Added ' + sn);
+  // Show the category so a wrong auto-detection is noticed straight away.
+  beep(1100, 90); flash('good'); setStatus(`Added ${sn} (${catLabel(cat)})`);
   return 'added';
 }
 
@@ -394,6 +456,14 @@ function renderCats() {
     box.appendChild(b);
   }
 }
+// Syncs the switch with the autoCat state and explains what the chips do
+// in the current mode (with Auto ON they are only a fallback).
+function renderAuto() {
+  $('autoCat').checked = autoCat;
+  $('autoHint').textContent = autoCat
+    ? '(from serial prefix; chip = fallback)'
+    : '(off: uses the selected chip)';
+}
 function renderPatterns() {
   const box = $('patterns'); box.textContent = '';
   for (const c of CATEGORIES) {
@@ -435,10 +505,16 @@ $('btnLive').onclick  = () => stream ? stopLive() : startLive();
 $('btnPhoto').onclick = () => $('file').click();
 $('file').onchange    = e => { handleFiles([...e.target.files]); e.target.value = ''; };
 $('btnAdd').onclick   = () => {                      // manual entry: still checked for duplicates
+  // Not checked against any pattern (the user typed it on purpose), but the
+  // category follows the same rule as scanning: by prefix when Auto is ON.
   const v = $('manual').value.trim().toUpperCase(); if (!v) return;
   ensureAudio();
   if (has(v)) { setStatus('DUPLICATE: ' + v); beep(220, 350); }
-  else { items.push({ sn: v, cat: activeCat, ts: stamp() }); save(); render(v); beep(1100, 90); }
+  else {
+    const cat = categoryFor(v);
+    items.push({ sn: v, cat, ts: stamp() }); save(); render(v); beep(1100, 90);
+    setStatus(`Added ${v} (${catLabel(cat)})`);
+  }
   $('manual').value = '';
 };
 $('manual').onkeydown = e => { if (e.key === 'Enter') $('btnAdd').click(); };
@@ -451,7 +527,9 @@ $('btnClear').onclick = () => {                      // alert/confirm are blocke
 };
 $('btnResetPat').onclick = () => { for (const c of CATEGORIES) patterns[c.id] = c.re; save(); renderPatterns(); };
 
-load(); renderCats(); renderPatterns(); render();
+$('autoCat').onchange = e => { autoCat = e.target.checked; save(); renderAuto(); };
+
+load(); renderCats(); renderAuto(); renderPatterns(); render();
 // Exposed for automated tests only.
 window.__t = { offer, decodePhoto, items: () => items };
 </script>
