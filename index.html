@@ -162,17 +162,50 @@ let patterns = {};              // {categoryId: regexString}
 let activeCat = 'laptop';       // currently selected category
 
 const KEY = 'serialscanner.v1';
+
+// The default pattern of each category, as defined in CATEGORIES above.
+function currentDefaults() {
+  const d = {};
+  for (const c of CATEGORIES) d[c.id] = c.re;
+  return d;
+}
+
+// Patterns are saved in the browser, so without care a saved pattern
+// would hide any new default we publish (e.g. a longer HP_REGEX).
+// To pick up new defaults automatically WITHOUT losing the user's own
+// edits, save() also stores the defaults that were in force at the time.
+// On the next load, for each category:
+//   - saved pattern == saved default  -> the user never edited it,
+//                                        so switch to today's default;
+//   - saved pattern != saved default  -> the user customised it, keep it.
+// Data saved by older versions of the page has no "defaults" record, so
+// we cannot tell edits apart: in that case all patterns are reset to the
+// current defaults once (items and the selected category are kept).
 function load() {               // localStorage may be missing/blocked: always try/catch
   try {
     const d = JSON.parse(localStorage.getItem(KEY) || '{}');
     items = Array.isArray(d.items) ? d.items : [];
-    patterns = d.patterns || {};
     activeCat = d.activeCat || activeCat;
+    const saved = d.patterns || {};
+    const savedDefaults = d.defaults;          // undefined for old saved data
+    if (savedDefaults) {
+      for (const c of CATEGORIES) {
+        const untouched = saved[c.id] === savedDefaults[c.id];
+        if (saved[c.id] && !untouched) patterns[c.id] = saved[c.id];
+      }
+    }
   } catch (e) { /* run without persistence */ }
+  // Anything not kept above (untouched, missing, or old data) gets today's default.
   for (const c of CATEGORIES) if (!patterns[c.id]) patterns[c.id] = c.re;
+  save();                       // record the defaults now in force
 }
 function save() {
-  try { localStorage.setItem(KEY, JSON.stringify({ items, patterns, activeCat })); } catch (e) {}
+  try {
+    localStorage.setItem(KEY, JSON.stringify({
+      items, patterns, activeCat,
+      defaults: currentDefaults(),   // see the comment above load()
+    }));
+  } catch (e) {}
 }
 
 /* ---------- 3. Small helpers ---------------------------------------- */
