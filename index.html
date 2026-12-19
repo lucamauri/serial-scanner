@@ -1,0 +1,417 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Serial Scanner</title>
+<meta name="claude:search" content="A quick capture tool for scanning serial-number barcodes with a phone camera. It keeps only barcodes matching a pattern per device category (laptop, monitor, POS), warns on duplicates and exports the list as tab-separated text or CSV for a spreadsheet. Plain dark-on-light mobile page, similar to an inventory barcode scanner.">
+<style>
+/* ---------- Shared look: kept deliberately plain and big-button friendly ---------- */
+:root{
+  --bg:#f4f5f7; --card:#fff; --ink:#1b1f24; --mute:#6a737d; --line:#d9dde2;
+  --ok:#1a7f37; --okbg:#dcffe4; --bad:#b42318; --badbg:#ffe1de; --accent:#0b5fff;
+}
+@media (prefers-color-scheme:dark){
+  :root{ --bg:#101214; --card:#1a1d21; --ink:#eceff3; --mute:#9aa4af; --line:#2c3138;
+         --ok:#56d364; --okbg:#10321b; --bad:#ff8a80; --badbg:#3b1512; --accent:#6ea0ff; }
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.4 -apple-system,system-ui,sans-serif;
+     padding:10px;padding-bottom:40px;max-width:640px;margin-inline:auto}
+button,input,textarea{font:inherit;color:inherit}
+button{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 14px;min-height:46px}
+button.primary{background:var(--accent);color:#fff;border-color:var(--accent);font-weight:600}
+button.danger{color:var(--bad)}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin:8px 0}
+.row>*{flex:1 1 auto}
+.chip{border-radius:999px;padding:10px 14px;min-height:44px}
+.chip[aria-pressed="true"]{background:var(--ink);color:var(--bg);border-color:var(--ink);font-weight:600}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+
+<style>
+/* ---------- Camera area ---------- */
+#cam{position:relative;width:100%;background:#000;border-radius:12px;overflow:hidden;
+     aspect-ratio:4/3;display:none}            /* hidden until Live scan starts */
+#cam.on{display:block}
+#video{width:100%;height:100%;object-fit:contain;display:block}
+/* Targeting frame: ONLY barcodes inside this box are read (same fractions are used in JS) */
+#frame{position:absolute;left:8%;top:35%;width:84%;height:30%;border:3px solid #ffd60a;
+       border-radius:10px;box-shadow:0 0 0 9999px rgba(0,0,0,.45);pointer-events:none}
+#flash{position:absolute;inset:0;pointer-events:none;opacity:0;transition:opacity .25s}
+#flash.good{background:rgba(46,204,113,.55);opacity:1}
+#flash.dup{background:rgba(231,76,60,.6);opacity:1}
+#status{min-height:1.4em;margin:6px 2px;color:var(--mute);font-size:14px}
+</style>
+<h2 style="margin:4px 2px 8px">Serial Scanner</h2>
+
+<div class="row" id="cats" role="group" aria-label="Device category"></div>
+
+<div id="cam">
+  <video id="video" playsinline muted></video>
+  <div id="frame"></div>
+  <div id="flash"></div>
+</div>
+<div id="status">Choose a category, then start the camera or take photos.</div>
+
+<div class="row">
+  <button class="primary" id="btnLive">▶ Live scan</button>
+  <button id="btnPhoto">📷 Photo(s)</button>
+  <input id="file" type="file" accept="image/*" capture="environment" multiple hidden>
+</div>
+
+<style>
+/* ---------- Manual entry, list and settings ---------- */
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:10px;margin:10px 0}
+#manual{flex:3 1 160px;border:1px solid var(--line);border-radius:10px;padding:12px;background:var(--card);text-transform:uppercase}
+#count{font-weight:600;margin:12px 2px 4px}
+ul#list{list-style:none;margin:0;padding:0}
+#list li{display:flex;align-items:center;gap:8px;background:var(--card);border:1px solid var(--line);
+         border-radius:10px;padding:8px 10px;margin:6px 0}
+#list li.new{background:var(--okbg)}
+#list .sn{font:600 17px ui-monospace,Menlo,monospace;flex:1}
+#list .tag{font-size:12px;color:var(--mute)}
+#list button{min-height:36px;padding:4px 10px}
+details summary{cursor:pointer;padding:8px 2px;color:var(--mute)}
+textarea{width:100%;border:1px solid var(--line);border-radius:8px;padding:8px;background:var(--card);
+         font:13px ui-monospace,Menlo,monospace}
+label.pat{display:block;margin:8px 0 2px;font-size:14px}
+</style>
+
+<div class="row">
+  <input id="manual" placeholder="Type a serial manually…" autocapitalize="characters" autocomplete="off" spellcheck="false">
+  <button id="btnAdd">Add</button>
+</div>
+
+<div id="count">0 items</div>
+<ul id="list"></ul>
+
+<div class="row">
+  <button class="primary" id="btnCopy">Copy for Excel</button>
+  <button id="btnCsv">Download CSV</button>
+  <button class="danger" id="btnClear">Clear all</button>
+</div>
+<div id="exportMsg" style="color:var(--mute);font-size:14px;min-height:1.4em"></div>
+
+<details class="card">
+  <summary>Patterns (which barcodes are accepted)</summary>
+  <p style="font-size:14px;color:var(--mute);margin:4px 0">
+    One regular expression per category. Only barcodes whose text matches are saved; everything else
+    (product number, MAC, box ID…) is ignored silently. Text is converted to UPPERCASE before testing.
+  </p>
+  <div id="patterns"></div>
+  <button id="btnResetPat">Reset patterns to defaults</button>
+</details>
+
+<script src="zxing.min.js"></script>
+<script>
+/* =====================================================================
+ *  SERIAL SCANNER  —  capture first, clean up later
+ *  ---------------------------------------------------------------------
+ *  Flow:  camera frame  ->  crop to targeting frame  ->  ZXing decodes
+ *         barcode(s) -> text is tested against the category's regex ->
+ *         if it matches and is new: add to list + beep/flash.
+ *  Everything is stored in the browser (localStorage) so a reload or an
+ *  accidental swipe-away does not lose the scanned list.
+ * ===================================================================== */
+'use strict';
+
+/* ---------- 1. Configuration --------------------------------------- */
+
+// HP serial numbers are 10 characters and start with a plant/site code.
+// A prefix whitelist is needed because the shipping label also contains
+// 10-character codes (e.g. PACK ID "CIC0927460") that must NOT match.
+// Extend this list if you meet an HP serial with another prefix.
+const HP_REGEX = '^(5CG|CZC|2UA|MXL|CNU|CND|CNC|CNB|CNX|8CG|4CE|TRK|SGH)[A-Z0-9]{7}$';
+
+// Loose fallback for vendors not yet known: 8-14 letters/digits/dashes.
+const LOOSE_REGEX = '^[A-Z0-9-]{8,14}$';
+
+// One entry per category button. "re" is the default pattern.
+const CATEGORIES = [
+  { id: 'laptop',  label: 'Laptop',  re: HP_REGEX },
+  { id: 'monitor', label: 'Monitor', re: LOOSE_REGEX },
+  { id: 'pos',     label: 'POS',     re: LOOSE_REGEX },
+  { id: 'other',   label: 'Other',   re: LOOSE_REGEX },
+];
+
+// Barcode types found on IT labels. Restricting the list makes decoding
+// faster and avoids false hits on random patterns.
+const FORMATS = [ZXing.BarcodeFormat.CODE_128, ZXing.BarcodeFormat.CODE_39,
+                 ZXing.BarcodeFormat.CODE_93,  ZXing.BarcodeFormat.EAN_13,
+                 ZXing.BarcodeFormat.QR_CODE,  ZXing.BarcodeFormat.DATA_MATRIX];
+
+// Targeting frame as fractions of the video image. MUST match #frame in CSS.
+const FRAME = { x: 0.08, y: 0.35, w: 0.84, h: 0.30 };
+
+/* ---------- 2. State and persistence -------------------------------- */
+
+let items = [];                 // [{sn, cat, ts}]   newest LAST in the array
+let patterns = {};              // {categoryId: regexString}
+let activeCat = 'laptop';       // currently selected category
+
+const KEY = 'serialscanner.v1';
+function load() {               // localStorage may be missing/blocked: always try/catch
+  try {
+    const d = JSON.parse(localStorage.getItem(KEY) || '{}');
+    items = Array.isArray(d.items) ? d.items : [];
+    patterns = d.patterns || {};
+    activeCat = d.activeCat || activeCat;
+  } catch (e) { /* run without persistence */ }
+  for (const c of CATEGORIES) if (!patterns[c.id]) patterns[c.id] = c.re;
+}
+function save() {
+  try { localStorage.setItem(KEY, JSON.stringify({ items, patterns, activeCat })); } catch (e) {}
+}
+
+/* ---------- 3. Small helpers ---------------------------------------- */
+
+const $ = id => document.getElementById(id);
+
+// Compiles the active category's regex; returns null if the user typed an invalid one.
+function activeRegex() {
+  try { return new RegExp(patterns[activeCat]); } catch (e) { return null; }
+}
+const has = sn => items.some(i => i.sn === sn);
+function stamp() {              // "2026-12-19 17:30:05" in LOCAL time (good for Excel)
+  const d = new Date(), p = n => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth()+1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+}
+function setStatus(t) { $('status').textContent = t; }
+
+/* ---------- 4. Feedback: beep + coloured flash ---------------------- */
+// iPhone Safari has no navigator.vibrate, so we use sound and colour instead.
+// The AudioContext can only start after a user tap -> created in ensureAudio().
+
+let audio = null;
+function ensureAudio() {
+  try { audio = audio || new (window.AudioContext || window.webkitAudioContext)();
+        if (audio.state === 'suspended') audio.resume(); } catch (e) {}
+}
+function beep(freq, ms) {
+  if (!audio) return;
+  const o = audio.createOscillator(), g = audio.createGain();
+  o.frequency.value = freq; g.gain.value = 0.15;
+  o.connect(g); g.connect(audio.destination);
+  o.start(); o.stop(audio.currentTime + ms / 1000);
+}
+function flash(kind) {          // kind: 'good' | 'dup'
+  const f = $('flash'); f.className = kind;
+  setTimeout(() => f.className = '', 180);
+}
+
+/* ---------- 5. Adding a serial -------------------------------------- */
+
+let lastSeen = { text: '', at: 0 };     // debounce: same code in view for seconds
+
+// Returns 'added' | 'dup' | 'ignored'
+function offer(raw, source) {
+  const sn = String(raw).trim().toUpperCase();
+  const re = activeRegex();
+  if (!re) { setStatus('The pattern for this category is not a valid regular expression.'); return 'ignored'; }
+  if (!re.test(sn)) return 'ignored';                       // not a serial: stay silent
+
+  const now = Date.now();
+  const repeated = (sn === lastSeen.text && now - lastSeen.at < 2500);
+  lastSeen = { text: sn, at: now };
+
+  if (has(sn)) {
+    if (!repeated) { beep(220, 350); flash('dup'); setStatus('DUPLICATE: ' + sn); }
+    return 'dup';
+  }
+  items.push({ sn, cat: activeCat, ts: stamp() });
+  save(); render(sn);
+  beep(1100, 90); flash('good'); setStatus('Added ' + sn);
+  return 'added';
+}
+
+/* ---------- 6. Barcode decoding (ZXing) ----------------------------- */
+
+const hints = new Map();
+hints.set(ZXing.DecodeHintType.POSSIBLE_FORMATS, FORMATS);
+hints.set(ZXing.DecodeHintType.TRY_HARDER, true);   // also tries rotated barcodes
+const reader = new ZXing.MultiFormatReader();
+reader.setHints(hints);
+
+// Decodes whatever barcode is found on a canvas; returns text or null.
+function decodeCanvas(canvas) {
+  try {
+    const lum = new ZXing.HTMLCanvasElementLuminanceSource(canvas);
+    const bmp = new ZXing.BinaryBitmap(new ZXing.HybridBinarizer(lum));
+    return reader.decodeWithState(bmp).getText();
+  } catch (e) { return null; }                      // NotFoundException = nothing readable
+}
+
+/* ---------- 7. LIVE mode -------------------------------------------- */
+// Needs camera permission, which only works on an HTTPS page opened
+// directly in Safari (not inside an embedded preview).
+
+let stream = null, loopTimer = null, busy = false;
+const work = document.createElement('canvas');      // reused scratch canvas
+const wctx = work.getContext('2d', { willReadFrequently: true });
+
+async function startLive() {
+  ensureAudio();
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } },
+      audio: false });
+  } catch (e) {
+    setStatus('Camera not available here (' + (e.name || 'error') + '). Open this page directly in Safari over HTTPS, or use Photo(s).');
+    return;
+  }
+  const v = $('video'); v.srcObject = stream; await v.play();
+  $('cam').style.aspectRatio = v.videoWidth + '/' + v.videoHeight;   // overlay matches the picture
+  $('cam').classList.add('on');
+  $('btnLive').textContent = '■ Stop';
+  // Keep the screen awake while scanning (iOS 16.4+); ignore failure.
+  try { if (navigator.wakeLock) navigator.wakeLock.request('screen'); } catch (e) {}
+  setStatus('Aim the yellow frame at the SERIAL barcode.');
+  loopTimer = setInterval(tick, 150);               // ~6-7 decode attempts per second
+}
+function stopLive() {
+  clearInterval(loopTimer); loopTimer = null;
+  if (stream) stream.getTracks().forEach(t => t.stop());
+  stream = null; $('cam').classList.remove('on'); $('btnLive').textContent = '▶ Live scan';
+}
+function tick() {
+  const v = $('video');
+  if (busy || !v.videoWidth) return;
+  busy = true;
+  // Crop the targeting frame out of the full video frame.
+  const sx = v.videoWidth * FRAME.x, sy = v.videoHeight * FRAME.y,
+        sw = v.videoWidth * FRAME.w, sh = v.videoHeight * FRAME.h;
+  work.width = sw; work.height = sh;
+  wctx.drawImage(v, sx, sy, sw, sh, 0, 0, sw, sh);
+  const text = decodeCanvas(work);
+  if (text && offer(text, 'live') === 'ignored') setStatus('Ignored (not a serial): ' + text);
+  busy = false;
+}
+
+/* ---------- 8. PHOTO mode ------------------------------------------- */
+// Works everywhere (even where live camera is blocked). One photo can
+// show several boxes: the picture is cut into overlapping tiles
+// (whole, 2x2, 3x3) and every tile is decoded separately.
+
+async function decodePhoto(file) {
+  const bmp = await createImageBitmap(file);
+  const scale = Math.min(1, 3000 / Math.max(bmp.width, bmp.height));   // cap size for speed
+  const W = Math.round(bmp.width * scale), H = Math.round(bmp.height * scale);
+  const found = new Set();
+  const c = document.createElement('canvas'), x = c.getContext('2d', { willReadFrequently: true });
+  for (const g of [1, 2, 3, 4]) {                       // grid size
+    const tw = Math.min(W, (W / g) * 1.4), th = Math.min(H, (H / g) * 1.4);  // 40% overlap
+    for (let i = 0; i < g; i++) for (let j = 0; j < g; j++) {
+      const ox = g === 1 ? 0 : (W - tw) * i / (g - 1), oy = g === 1 ? 0 : (H - th) * j / (g - 1);
+      c.width = tw; c.height = th;
+      x.drawImage(bmp, ox / scale, oy / scale, tw / scale, th / scale, 0, 0, tw, th);
+      const t = decodeCanvas(c); if (t) found.add(t.trim().toUpperCase());
+      await new Promise(r => setTimeout(r));            // let the UI breathe
+    }
+  }
+  return [...found];
+}
+async function handleFiles(files) {
+  ensureAudio();
+  let added = 0, dups = 0, ignored = 0;
+  for (const f of files) {
+    setStatus('Reading ' + f.name + '…');
+    const codes = await decodePhoto(f);
+    for (const t of codes) {
+      const r = offer(t, 'photo');
+      if (r === 'added') added++; else if (r === 'dup') dups++; else ignored++;
+    }
+  }
+  setStatus(`Photo(s): ${added} added, ${dups} duplicate, ${ignored} other barcode(s) ignored.`);
+}
+
+/* ---------- 9. Rendering the list ----------------------------------- */
+
+function render(highlight) {
+  $('count').textContent = items.length + (items.length === 1 ? ' item' : ' items');
+  const ul = $('list'); ul.textContent = '';
+  // Show newest first; keep real index for deletion.
+  for (let k = items.length - 1; k >= 0; k--) {
+    const it = items[k], li = document.createElement('li');
+    if (it.sn === highlight) li.className = 'new';
+    li.innerHTML = '<span class="sn"></span><span class="tag"></span><button aria-label="Delete">✕</button>';
+    li.querySelector('.sn').textContent = it.sn;
+    li.querySelector('.tag').textContent = (CATEGORIES.find(c => c.id === it.cat) || {}).label || it.cat;
+    li.querySelector('button').onclick = () => { items.splice(k, 1); save(); render(); };
+    ul.appendChild(li);
+  }
+}
+function renderCats() {
+  const box = $('cats'); box.textContent = '';
+  for (const c of CATEGORIES) {
+    const b = document.createElement('button');
+    b.className = 'chip'; b.textContent = c.label; b.setAttribute('aria-pressed', c.id === activeCat);
+    b.onclick = () => { activeCat = c.id; save(); renderCats(); };
+    box.appendChild(b);
+  }
+}
+function renderPatterns() {
+  const box = $('patterns'); box.textContent = '';
+  for (const c of CATEGORIES) {
+    const l = document.createElement('label'); l.className = 'pat'; l.textContent = c.label;
+    const t = document.createElement('textarea'); t.rows = 2; t.value = patterns[c.id]; t.spellcheck = false;
+    t.oninput = () => { patterns[c.id] = t.value; save(); };
+    box.append(l, t);
+  }
+}
+
+/* ---------- 10. Export ----------------------------------------------- */
+// Tab-separated text pastes into Excel correctly in ANY language setting.
+// The CSV file uses ';' because Italian Excel expects ';' as separator.
+
+const rows = () => items.map(i => [i.sn, (CATEGORIES.find(c => c.id === i.cat) || {}).label || i.cat, i.ts]);
+const csvCell = s => /[;"\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+
+async function copyOut() {
+  const text = rows().map(r => r.join('\t')).join('\n');
+  try { await navigator.clipboard.writeText(text); $('exportMsg').textContent = 'Copied ' + items.length + ' rows. Paste into Excel (Ctrl/Cmd+V).'; }
+  catch (e) {
+    // Fallback: show the text so it can be selected and copied by hand.
+    const t = document.createElement('textarea'); t.value = text; t.rows = 6; $('exportMsg').textContent = 'Copy blocked: select and copy this text.';
+    $('exportMsg').appendChild(t); t.select();
+  }
+}
+function downloadCsv() {
+  const text = '\ufeffSerial;Category;Scanned at\n' + rows().map(r => r.map(csvCell).join(';')).join('\n');
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([text], { type: 'text/csv;charset=utf-8' }));
+  a.download = 'serials-' + stamp().slice(0, 10) + '.csv';
+  a.click();
+  $('exportMsg').textContent = 'If nothing was downloaded here, use "Copy for Excel" instead.';
+}
+
+/* ---------- 11. Wiring ------------------------------------------------ */
+
+$('btnLive').onclick  = () => stream ? stopLive() : startLive();
+$('btnPhoto').onclick = () => $('file').click();
+$('file').onchange    = e => { handleFiles([...e.target.files]); e.target.value = ''; };
+$('btnAdd').onclick   = () => {                      // manual entry: still checked for duplicates
+  const v = $('manual').value.trim().toUpperCase(); if (!v) return;
+  ensureAudio();
+  if (has(v)) { setStatus('DUPLICATE: ' + v); beep(220, 350); }
+  else { items.push({ sn: v, cat: activeCat, ts: stamp() }); save(); render(v); beep(1100, 90); }
+  $('manual').value = '';
+};
+$('manual').onkeydown = e => { if (e.key === 'Enter') $('btnAdd').click(); };
+$('btnCopy').onclick  = copyOut;
+$('btnCsv').onclick   = downloadCsv;
+$('btnClear').onclick = () => {                      // alert/confirm are blocked in some frames: two-tap confirm
+  const b = $('btnClear');
+  if (b.dataset.arm) { items = []; save(); render(); delete b.dataset.arm; b.textContent = 'Clear all'; }
+  else { b.dataset.arm = 1; b.textContent = 'Tap again to confirm'; setTimeout(() => { delete b.dataset.arm; b.textContent = 'Clear all'; }, 3000); }
+};
+$('btnResetPat').onclick = () => { for (const c of CATEGORIES) patterns[c.id] = c.re; save(); renderPatterns(); };
+
+load(); renderCats(); renderPatterns(); render();
+// Exposed for automated tests only.
+window.__t = { offer, decodePhoto, items: () => items };
+</script>
+</body>
+</html>
