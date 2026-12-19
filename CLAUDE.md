@@ -12,7 +12,7 @@ Static single-page tool (index.html + zxing.min.js), no build step, served by Gi
 ## Key facts
 - HP serials: 10 chars, prefix whitelist in HP_REGEX. The shipping label has other 10-char codes
   (e.g. PACK ID CIC0927460) that must NOT match, hence the whitelist.
-- Monitor / POS patterns are still the loose default: refine when real labels are known.
+- Laptop, Monitor and POS all default to HP_REGEX (prefixes from the real inventory list); Other stays loose.
 - Tested on a real photo of two HP EliteBook 820 G2 boxes: both serials read, 7 other barcodes ignored.
 - Live-camera scanning has NOT yet been tested on a real iPhone.
 

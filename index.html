@@ -120,20 +120,29 @@ label.pat{display:block;margin:8px 0 2px;font-size:14px}
 
 /* ---------- 1. Configuration --------------------------------------- */
 
-// HP serial numbers are 10 characters and start with a plant/site code.
-// A prefix whitelist is needed because the shipping label also contains
-// 10-character codes (e.g. PACK ID "CIC0927460") that must NOT match.
+// HP serial numbers are 10 characters: a 3-character plant/site prefix
+// followed by 7 letters/digits.
+// The prefixes below are the ones that actually occur in the real
+// inventory list.
+// "1H[A-Z0-9]" covers a family of prefixes that start with "1H" and vary
+// in the third character.
+// A prefix WHITELIST (rather than "any 10 characters") is needed because
+// the shipping label also carries other 10-character codes
+// (e.g. PACK ID "CIC0927460") that must NOT be taken for a serial.
 // Extend this list if you meet an HP serial with another prefix.
-const HP_REGEX = '^(5CG|CZC|2UA|MXL|CNU|CND|CNC|CNB|CNX|8CG|4CE|TRK|SGH)[A-Z0-9]{7}$';
+const HP_REGEX = '^(5CG|5CD|8CC|8CN|CNC|1H[A-Z0-9]|CZC|2UA|MXL|CNU|CND|CNB|CNX|8CG|4CE|TRK|SGH)[A-Z0-9]{7}$';
 
 // Loose fallback for vendors not yet known: 8-14 letters/digits/dashes.
 const LOOSE_REGEX = '^[A-Z0-9-]{8,14}$';
 
 // One entry per category button. "re" is the default pattern.
+// Laptop, Monitor and POS share HP_REGEX (their serials follow the same
+// prefix scheme in the inventory list);
+// "Other" stays loose for anything not covered by the inventory list.
 const CATEGORIES = [
   { id: 'laptop',  label: 'Laptop',  re: HP_REGEX },
-  { id: 'monitor', label: 'Monitor', re: LOOSE_REGEX },
-  { id: 'pos',     label: 'POS',     re: LOOSE_REGEX },
+  { id: 'monitor', label: 'Monitor', re: HP_REGEX },
+  { id: 'pos',     label: 'POS',     re: HP_REGEX },
   { id: 'other',   label: 'Other',   re: LOOSE_REGEX },
 ];
 
